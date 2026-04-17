@@ -1,0 +1,1519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dog Adventure Scheduler</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            forest: { 50:'#f0fdf4',100:'#dcfce7',200:'#bbf7d0',300:'#86efac',400:'#4ade80',500:'#22c55e',600:'#16a34a',700:'#15803d',800:'#166534',900:'#14532d' },
+            bark:   { 50:'#fdf8f0',100:'#faefd9',200:'#f4d9a8',300:'#ecbf6d',400:'#e4a03a',500:'#d4841e',600:'#b86516',700:'#965015',800:'#7a4117',900:'#653617' }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+    .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:50;display:flex;align-items:center;justify-content:center;padding:1rem}
+    .modal-box{background:white;border-radius:12px;width:100%;max-width:560px;max-height:90vh;overflow-y:auto;box-shadow:0 25px 50px rgba(0,0,0,.25)}
+    .badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:9999px;font-size:11px;font-weight:600}
+    .card{background:white;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+    input:focus,select:focus,textarea:focus{outline:2px solid #16a34a;outline-offset:1px}
+    .sidebar-item{transition:all .15s}
+    .sidebar-item:hover{transform:translateX(2px)}
+    ::-webkit-scrollbar{width:6px}
+    ::-webkit-scrollbar-track{background:#f1f5f9}
+    ::-webkit-scrollbar-thumb{background:#94a3b8;border-radius:3px}
+    .dog-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;background:#dcfce7;color:#15803d;border-radius:9999px;font-size:12px;font-weight:500;margin:2px}
+    .trainer-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;background:#faefd9;color:#965015;border-radius:9999px;font-size:12px;font-weight:500;margin:2px}
+    .map-container{width:100%;height:460px;border-radius:10px;overflow:hidden;border:1px solid #e2e8f0}
+    .route-step{padding:5px 10px;border-left:3px solid #22c55e;margin-bottom:5px;background:#f0fdf4;border-radius:0 6px 6px 0;font-size:12px;color:#374151}
+    .stop-marker{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;font-weight:700;font-size:11px;border:2px solid white;box-shadow:0 2px 5px rgba(0,0,0,.35)}
+    .dest-marker{width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px;border:2px solid white;box-shadow:0 2px 5px rgba(0,0,0,.35);background:white}
+    .animate-spin{animation:spin 1s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .toast{position:fixed;bottom:1.5rem;left:50%;transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;gap:.5rem;align-items:center;pointer-events:none}
+    .toast-item{padding:.6rem 1.2rem;border-radius:8px;font-size:14px;font-weight:500;color:white;box-shadow:0 4px 12px rgba(0,0,0,.2);pointer-events:auto;animation:slideUp .2s ease}
+    @keyframes slideUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+    .code-block{background:#0f172a;color:#e2e8f0;padding:1rem;border-radius:8px;font-family:monospace;font-size:11px;line-height:1.6;overflow-x:auto;white-space:pre;max-height:300px;overflow-y:auto}
+  </style>
+</head>
+<body class="bg-slate-50">
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } = React;
+
+/* ══════════════════════════════════════════════
+   CONSTANTS & HELPERS
+══════════════════════════════════════════════ */
+const DAYS  = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const TRAINER_COLORS = ['#16a34a','#2563eb','#9333ea','#dc2626','#d97706','#0891b2','#be185d','#65a30d'];
+const BREEDS = ['Mixed','Labrador','Golden Retriever','German Shepherd','Bulldog','Poodle','Beagle','Rottweiler','Dachshund','Husky','Chihuahua','Boxer','Shih Tzu','Border Collie','Corgi','Dalmatian','Other'];
+const sleep  = ms => new Promise(r => setTimeout(r, ms));
+const fmtDate = d => new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'});
+const ls = { get:(k,d)=>{ try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch{return d} }, set:(k,v)=>{ try{localStorage.setItem(k,JSON.stringify(v))}catch{} } };
+
+/* ── Supabase client (lazy init) ── */
+let _db = null;
+function initDb(url,key){ _db = window.supabase.createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true}}); return _db; }
+function getDb(){ return _db; }
+
+/* ── Data mappers DB ↔ JS ── */
+const mapDog = d => ({ id:d.id, name:d.name, breed:d.breed||'Mixed', owner:d.owner_name||'', phone:d.phone||'', email:d.email||'', address:d.address||'', notes:d.notes||'', active:d.active!==false, weight:d.weight||'', age:d.age||'' });
+const mapTrainer = t => ({ id:t.id, name:t.name, phone:t.phone||'', email:t.email||'', maxDogs:t.max_dogs||15, availability:t.availability||{Sunday:false,Monday:true,Tuesday:true,Wednesday:true,Thursday:true,Friday:true,Saturday:false}, certifications:t.certifications||'', notes:t.notes||'', color:t.color||'#16a34a' });
+const mapAdventure = a => ({ id:a.id, name:a.name, date:a.date, destination:a.destination||'', startTime:a.start_time||'08:00', endTime:a.end_time||'17:00', status:a.status||'scheduled', assignedDogs:a.assigned_dogs||[], assignedTrainers:a.assigned_trainers||[], groups:a.groups||[], notes:a.notes||'' });
+const dogToDb = (d,oid) => ({ org_id:oid, name:d.name, breed:d.breed, owner_name:d.owner, phone:d.phone||null, email:d.email||null, address:d.address, notes:d.notes||null, active:d.active, weight:d.weight?+d.weight:null, age:d.age?+d.age:null });
+const trainerToDb = (t,oid) => ({ org_id:oid, name:t.name, phone:t.phone||null, email:t.email||null, max_dogs:t.maxDogs, availability:t.availability, certifications:t.certifications||null, notes:t.notes||null, color:t.color });
+const adventureToDb = (a,oid) => ({ org_id:oid, name:a.name, date:a.date, destination:a.destination||null, start_time:a.startTime, end_time:a.endTime, status:a.status, assigned_dogs:a.assignedDogs, assigned_trainers:a.assignedTrainers, groups:a.groups, notes:a.notes||null });
+
+/* ── Geocoding (Nominatim) + cache ── */
+let geoCache = ls.get('das_geocache',{});
+async function nominatimGeocode(address){
+  if(geoCache[address]) return geoCache[address];
+  await sleep(1100);
+  try{
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(address)}&format=json&limit=1`,{headers:{'User-Agent':'DogAdventureScheduler/1.0'}});
+    const data = await res.json();
+    if(!data.length) return null;
+    const r = {lat:parseFloat(data[0].lat),lng:parseFloat(data[0].lon)};
+    geoCache[address]=r; ls.set('das_geocache',geoCache); return r;
+  }catch{ return null; }
+}
+async function osrmTrip(coords){
+  const str = coords.map(c=>`${c.lng},${c.lat}`).join(';');
+  const res = await fetch(`https://router.project-osrm.org/trip/v1/driving/${str}?roundtrip=false&source=first&destination=last&steps=false&geometries=geojson&overview=full`);
+  const data = await res.json();
+  return data.code==='Ok'&&data.trips?.length ? data : null;
+}
+
+/* ── SQL setup script ── */
+const SETUP_SQL = `-- Run this once in your Supabase project → SQL Editor → New Query
+
+create table if not exists organizations (
+  id uuid default gen_random_uuid() primary key,
+  name text not null,
+  created_at timestamptz default now()
+);
+create table if not exists organization_members (
+  id uuid default gen_random_uuid() primary key,
+  org_id uuid references organizations(id) on delete cascade not null,
+  user_id uuid references auth.users(id) on delete cascade not null,
+  role text not null default 'member' check (role in ('owner','admin','member')),
+  created_at timestamptz default now(),
+  unique(org_id, user_id)
+);
+create table if not exists invitations (
+  id uuid default gen_random_uuid() primary key,
+  org_id uuid references organizations(id) on delete cascade not null,
+  email text,
+  role text not null default 'member',
+  invited_by uuid references auth.users(id) on delete set null,
+  token uuid default gen_random_uuid() unique not null,
+  accepted_at timestamptz,
+  created_at timestamptz default now()
+);
+create table if not exists dogs (
+  id uuid default gen_random_uuid() primary key,
+  org_id uuid references organizations(id) on delete cascade not null,
+  name text not null, breed text default 'Mixed',
+  owner_name text, phone text, email text,
+  address text not null default '', notes text,
+  active boolean default true, weight numeric, age numeric,
+  created_at timestamptz default now()
+);
+create table if not exists trainers (
+  id uuid default gen_random_uuid() primary key,
+  org_id uuid references organizations(id) on delete cascade not null,
+  name text not null, phone text, email text,
+  max_dogs integer default 15,
+  availability jsonb default '{"Sunday":false,"Monday":true,"Tuesday":true,"Wednesday":true,"Thursday":true,"Friday":true,"Saturday":false}',
+  certifications text, notes text, color text default '#16a34a',
+  created_at timestamptz default now()
+);
+create table if not exists adventure_days (
+  id uuid default gen_random_uuid() primary key,
+  org_id uuid references organizations(id) on delete cascade not null,
+  name text not null, date date not null,
+  destination text, start_time text default '08:00', end_time text default '17:00',
+  status text default 'scheduled' check (status in ('scheduled','in-progress','completed','cancelled')),
+  assigned_dogs uuid[] default '{}', assigned_trainers uuid[] default '{}',
+  groups jsonb default '[]', notes text,
+  created_at timestamptz default now()
+);
+
+alter table organizations enable row level security;
+alter table organization_members enable row level security;
+alter table invitations enable row level security;
+alter table dogs enable row level security;
+alter table trainers enable row level security;
+alter table adventure_days enable row level security;
+
+create or replace function get_my_org_id() returns uuid
+language sql security definer stable as $$
+  select org_id from organization_members where user_id = auth.uid() limit 1;
+$$;
+create or replace function get_invite_info(invite_token uuid)
+returns table(org_id uuid, org_name text, role text)
+language plpgsql security definer as $$
+begin
+  return query select i.org_id, o.name, i.role
+  from invitations i join organizations o on o.id = i.org_id
+  where i.token = invite_token and i.accepted_at is null;
+end;
+$$;
+create or replace function accept_invite(invite_token uuid) returns void
+language plpgsql security definer as $$
+declare inv record;
+begin
+  select * into inv from invitations where token = invite_token and accepted_at is null;
+  if not found then raise exception 'Invalid or expired invitation'; end if;
+  insert into organization_members(org_id,user_id,role)
+  values(inv.org_id,auth.uid(),inv.role) on conflict(org_id,user_id) do nothing;
+  update invitations set accepted_at = now() where id = inv.id;
+end;
+$$;
+
+grant execute on function get_invite_info(uuid) to anon, authenticated;
+grant execute on function accept_invite(uuid) to authenticated;
+
+create policy "Members view org" on organizations for select to authenticated using (id = get_my_org_id());
+create policy "Members update org" on organizations for update to authenticated using (id = get_my_org_id());
+create policy "Create org" on organizations for insert to authenticated with check (true);
+create policy "Members view team" on organization_members for select to authenticated using (org_id = get_my_org_id());
+create policy "Join org" on organization_members for insert to authenticated with check (user_id = auth.uid());
+create policy "Owners remove members" on organization_members for delete to authenticated using (org_id = get_my_org_id());
+create policy "View invites" on invitations for select to authenticated using (org_id = get_my_org_id());
+create policy "Create invite" on invitations for insert to authenticated with check (org_id = get_my_org_id());
+create policy "Delete invite" on invitations for delete to authenticated using (org_id = get_my_org_id());
+create policy "Dogs access" on dogs for all to authenticated using (org_id = get_my_org_id()) with check (org_id = get_my_org_id());
+create policy "Trainers access" on trainers for all to authenticated using (org_id = get_my_org_id()) with check (org_id = get_my_org_id());
+create policy "Adventures access" on adventure_days for all to authenticated using (org_id = get_my_org_id()) with check (org_id = get_my_org_id());`;
+
+/* ══════════════════════════════════════════════
+   APP CONTEXT
+══════════════════════════════════════════════ */
+const AppCtx = createContext(null);
+const useApp = () => useContext(AppCtx);
+
+/* ══════════════════════════════════════════════
+   TOASTS
+══════════════════════════════════════════════ */
+function Toasts({ toasts }){
+  const COLORS = { success:'#16a34a', error:'#dc2626', info:'#2563eb' };
+  return (
+    <div className="toast">
+      {toasts.map(t => <div key={t.id} className="toast-item" style={{background:COLORS[t.type]||COLORS.info}}>{t.msg}</div>)}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   MODAL
+══════════════════════════════════════════════ */
+function Modal({ open, onClose, title, children, wide }){
+  if(!open) return null;
+  return (
+    <div className="modal-overlay" onClick={e=>e.target===e.currentTarget&&onClose()}>
+      <div className={`modal-box ${wide?'max-w-3xl':''}`}>
+        <div className="flex items-center justify-between p-5 border-b border-slate-100">
+          <h2 className="font-bold text-lg text-slate-800">{title}</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-xl">✕</button>
+        </div>
+        <div className="p-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   SUPABASE SETUP SCREEN
+══════════════════════════════════════════════ */
+function SupabaseSetup({ onDone }){
+  const [url, setUrl] = useState('');
+  const [key, setKey] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [err, setErr] = useState('');
+  const [showSql, setShowSql] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const copySql = () => { navigator.clipboard.writeText(SETUP_SQL); setCopied(true); setTimeout(()=>setCopied(false),2000); };
+
+  const connect = async () => {
+    if(!url.trim()||!key.trim()){ setErr('Both fields are required'); return; }
+    setTesting(true); setErr('');
+    try {
+      const db = initDb(url.trim(), key.trim());
+      const { error } = await db.from('organizations').select('id').limit(1);
+      if(error && error.code!=='PGRST116' && !error.message.includes('does not exist') && error.code!=='42P01'){
+        // A real auth error means DB is connected; table-not-found means SQL hasn't been run
+        if(error.message.toLowerCase().includes('relation') || error.code==='42P01'){
+          setErr('Connected! But the database tables are missing. Run the SQL setup script first.');
+          setShowSql(true); setTesting(false); return;
+        }
+        throw new Error(error.message);
+      }
+      ls.set('das_sb',{ url:url.trim(), key:key.trim() });
+      onDone();
+    } catch(e){
+      setErr('Could not connect: ' + e.message);
+    }
+    setTesting(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-forest-700 to-forest-900 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg">
+        <div className="p-8 pb-0 text-center">
+          <div className="text-5xl mb-2">🐾</div>
+          <h1 className="text-2xl font-bold text-slate-800">Dog Adventure Scheduler</h1>
+          <p className="text-slate-500 text-sm mt-1 mb-6">Connect your Supabase database to get started</p>
+        </div>
+        <div className="p-8 space-y-4">
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">Supabase Project URL</label>
+            <input value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://xxxx.supabase.co"
+              className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">Supabase Anon Key</label>
+            <input value={key} onChange={e=>setKey(e.target.value)} placeholder="eyJhbGciO..."
+              className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm font-mono" />
+          </div>
+          {err && <p className="text-red-500 text-sm bg-red-50 p-2 rounded-lg">{err}</p>}
+          <button onClick={connect} disabled={testing}
+            className="w-full bg-forest-600 hover:bg-forest-700 disabled:opacity-60 text-white font-bold py-3 rounded-lg transition-colors">
+            {testing ? '⏳ Connecting…' : '🔗 Connect Database'}
+          </button>
+
+          <div className="border-t border-slate-100 pt-4">
+            <button onClick={()=>setShowSql(!showSql)} className="w-full text-left text-sm font-semibold text-slate-600 hover:text-slate-800 flex items-center justify-between">
+              <span>📋 Database setup SQL (run this in Supabase first)</span>
+              <span>{showSql?'▲':'▼'}</span>
+            </button>
+            {showSql && (
+              <div className="mt-3">
+                <div className="code-block">{SETUP_SQL}</div>
+                <button onClick={copySql} className="mt-2 w-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold py-2 rounded-lg transition-colors">
+                  {copied ? '✅ Copied!' : '📋 Copy SQL to Clipboard'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-slate-50 rounded-lg p-4 text-xs text-slate-500 space-y-1">
+            <p className="font-semibold text-slate-600">How to set up (free):</p>
+            <p>1. Go to <a href="https://supabase.com" target="_blank" className="text-forest-600 underline">supabase.com</a> → New Project (free tier)</p>
+            <p>2. Copy the SQL above → paste into SQL Editor → Run</p>
+            <p>3. Go to Settings → API → copy Project URL & anon key</p>
+            <p>4. Paste them above and click Connect</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   AUTH SCREEN
+══════════════════════════════════════════════ */
+function AuthScreen({ inviteInfo, onAuthed }){
+  const [mode, setMode] = useState(inviteInfo ? 'signup' : 'login');
+  const [email, setEmail] = useState(inviteInfo?.email||'');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+  const [resetSent, setResetSent] = useState(false);
+
+  const submit = async e => {
+    e.preventDefault(); setErr(''); setLoading(true);
+    const db = getDb();
+    try {
+      if(mode==='reset'){
+        const { error } = await db.auth.resetPasswordForEmail(email, { redirectTo: window.location.href });
+        if(error) throw error;
+        setResetSent(true);
+      } else if(mode==='signup'){
+        const { data, error } = await db.auth.signUp({ email, password });
+        if(error) throw error;
+        if(data.session) onAuthed(data.session);
+        else setErr('Check your email to confirm your account, then log in.');
+      } else {
+        const { data, error } = await db.auth.signInWithPassword({ email, password });
+        if(error) throw error;
+        onAuthed(data.session);
+      }
+    } catch(e){ setErr(e.message); }
+    setLoading(false);
+  };
+
+  if(resetSent) return (
+    <div className="min-h-screen bg-gradient-to-br from-forest-700 to-forest-900 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl p-8 max-w-sm w-full text-center shadow-2xl">
+        <div className="text-4xl mb-3">📧</div>
+        <h2 className="font-bold text-lg text-slate-800 mb-2">Check your email</h2>
+        <p className="text-slate-500 text-sm">We sent a password reset link to <strong>{email}</strong></p>
+        <button onClick={()=>{setResetSent(false);setMode('login');}} className="mt-4 text-forest-600 text-sm hover:underline">Back to login</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-forest-700 to-forest-900 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm">
+        <div className="p-8">
+          <div className="text-center mb-6">
+            <div className="text-4xl mb-1">🐾</div>
+            <h1 className="font-bold text-xl text-slate-800">Dog Adventure Scheduler</h1>
+          </div>
+
+          {inviteInfo && (
+            <div className="bg-forest-50 border border-forest-200 rounded-lg p-3 mb-4 text-sm">
+              <p className="font-semibold text-forest-800">🎉 You've been invited!</p>
+              <p className="text-forest-700 text-xs mt-0.5">Join <strong>{inviteInfo.org_name}</strong> as {inviteInfo.role}</p>
+            </div>
+          )}
+
+          {mode!=='reset' && (
+            <div className="flex gap-1 bg-slate-100 p-1 rounded-lg mb-5">
+              {['login','signup'].map(m=>(
+                <button key={m} onClick={()=>setMode(m)} className={`flex-1 py-1.5 rounded-md text-sm font-semibold capitalize transition-colors ${mode===m?'bg-white text-slate-800 shadow-sm':'text-slate-500'}`}>{m==='login'?'Log In':'Sign Up'}</button>
+              ))}
+            </div>
+          )}
+          {mode==='reset' && <h2 className="font-bold text-slate-700 mb-4">Reset Password</h2>}
+
+          <form onSubmit={submit} className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Email</label>
+              <input required type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com" className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
+            </div>
+            {mode!=='reset' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Password</label>
+                <input required type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••" minLength={6} className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
+              </div>
+            )}
+            {err && <p className="text-red-500 text-xs bg-red-50 p-2 rounded-lg">{err}</p>}
+            <button type="submit" disabled={loading} className="w-full bg-forest-600 hover:bg-forest-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg transition-colors">
+              {loading ? '⏳ Please wait…' : mode==='login' ? 'Log In' : mode==='signup' ? 'Create Account' : 'Send Reset Link'}
+            </button>
+          </form>
+
+          {mode!=='reset' && <button onClick={()=>setMode('reset')} className="w-full mt-2 text-slate-400 hover:text-slate-600 text-xs py-1">Forgot password?</button>}
+          {mode==='reset' && <button onClick={()=>setMode('login')} className="w-full mt-2 text-slate-400 hover:text-slate-600 text-xs py-1">← Back to login</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   ORG SETUP SCREEN
+══════════════════════════════════════════════ */
+function OrgSetup({ session, inviteInfo, onDone }){
+  const [tab, setTab] = useState(inviteInfo ? 'join' : 'create');
+  const [orgName, setOrgName] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+
+  const createOrg = async e => {
+    e.preventDefault(); setErr(''); setLoading(true);
+    const db = getDb();
+    try {
+      const { data: org, error: orgErr } = await db.from('organizations').insert({ name: orgName.trim() }).select().single();
+      if(orgErr) throw orgErr;
+      const { error: memErr } = await db.from('organization_members').insert({ org_id: org.id, user_id: session.user.id, role: 'owner' });
+      if(memErr) throw memErr;
+      onDone();
+    } catch(e){ setErr(e.message); }
+    setLoading(false);
+  };
+
+  const acceptInvite = async () => {
+    setErr(''); setLoading(true);
+    const db = getDb();
+    try {
+      const { error } = await db.rpc('accept_invite', { invite_token: inviteInfo.token });
+      if(error) throw error;
+      onDone();
+    } catch(e){ setErr(e.message); }
+    setLoading(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-forest-700 to-forest-900 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-8">
+        <div className="text-center mb-6">
+          <div className="text-4xl mb-1">🏢</div>
+          <h2 className="font-bold text-xl text-slate-800">Set up your workspace</h2>
+          <p className="text-slate-500 text-sm mt-1">Welcome, {session.user.email}</p>
+        </div>
+
+        {inviteInfo ? (
+          <div className="space-y-4">
+            <div className="bg-forest-50 border border-forest-200 rounded-lg p-4 text-center">
+              <p className="font-bold text-forest-800">{inviteInfo.org_name}</p>
+              <p className="text-xs text-forest-600 mt-0.5">You'll join as <strong>{inviteInfo.role}</strong></p>
+            </div>
+            {err && <p className="text-red-500 text-xs bg-red-50 p-2 rounded-lg">{err}</p>}
+            <button onClick={acceptInvite} disabled={loading} className="w-full bg-forest-600 hover:bg-forest-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg">
+              {loading ? '⏳ Joining…' : '✅ Accept Invitation'}
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={createOrg} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Company / Business Name</label>
+              <input required value={orgName} onChange={e=>setOrgName(e.target.value)} placeholder="Happy Paws Adventures" className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
+            </div>
+            {err && <p className="text-red-500 text-xs bg-red-50 p-2 rounded-lg">{err}</p>}
+            <button type="submit" disabled={loading} className="w-full bg-forest-600 hover:bg-forest-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg">
+              {loading ? '⏳ Creating…' : '🚀 Create Workspace'}
+            </button>
+          </form>
+        )}
+
+        <button onClick={()=>{getDb().auth.signOut();}} className="w-full mt-3 text-slate-400 hover:text-slate-600 text-xs py-1">Sign out</button>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   SIDEBAR
+══════════════════════════════════════════════ */
+const NAV = [
+  {id:'dashboard',icon:'🏠',label:'Dashboard'},
+  {id:'dogs',     icon:'🐕',label:'Dogs'},
+  {id:'trainers', icon:'👤',label:'Trainers'},
+  {id:'schedule', icon:'📅',label:'Schedule'},
+  {id:'routes',   icon:'🗺️', label:'Routes'},
+  {id:'team',     icon:'👥',label:'Team'},
+];
+
+function Sidebar({ view, setView }){
+  const { dogs, trainers, adventures, org, session, userRole } = useApp();
+  const today = new Date().toISOString().split('T')[0];
+  const upcoming = adventures.filter(a=>a.date>=today&&a.status!=='completed').length;
+  const email = session?.user?.email || '';
+
+  return (
+    <div className="w-56 bg-forest-800 min-h-screen flex flex-col text-white flex-shrink-0">
+      <div className="p-5 pb-4 border-b border-forest-700">
+        <div className="text-2xl mb-0.5">🐾</div>
+        <div className="font-bold text-base leading-tight">{org?.name || 'Dog Adventures'}</div>
+        <div className="text-forest-300 text-xs">Scheduler</div>
+      </div>
+      <nav className="flex-1 p-3 space-y-1">
+        {NAV.map(n=>(
+          <button key={n.id} onClick={()=>setView(n.id)}
+            className={`sidebar-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${view===n.id?'bg-forest-600 text-white shadow-sm':'text-forest-200 hover:bg-forest-700 hover:text-white'}`}>
+            <span>{n.icon}</span><span>{n.label}</span>
+            {n.id==='schedule'&&upcoming>0&&<span className="ml-auto bg-bark-400 text-white text-xs font-bold px-1.5 py-0.5 rounded-full">{upcoming}</span>}
+          </button>
+        ))}
+      </nav>
+      <div className="p-4 border-t border-forest-700 space-y-2">
+        <div className="text-xs text-forest-400 space-y-0.5">
+          <div>🐕 {dogs.filter(d=>d.active).length}/120 dogs</div>
+          <div>👤 {trainers.length} trainers · 📅 {upcoming} upcoming</div>
+        </div>
+        <div className="text-xs text-forest-400 truncate" title={email}>{email}</div>
+        <div className="flex items-center gap-1.5">
+          <span className="badge bg-forest-600 text-forest-100 capitalize">{userRole}</span>
+          <button onClick={()=>getDb().auth.signOut()} className="ml-auto text-xs text-forest-400 hover:text-white transition-colors">Sign out</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   DASHBOARD
+══════════════════════════════════════════════ */
+function Dashboard({ setView }){
+  const { dogs, trainers, adventures } = useApp();
+  const today = new Date().toISOString().split('T')[0];
+  const upcoming = adventures.filter(a=>a.date>=today&&a.status!=='completed').sort((a,b)=>a.date.localeCompare(b.date));
+  const activeDogs = dogs.filter(d=>d.active).length;
+
+  return (
+    <div className="p-6 max-w-5xl mx-auto">
+      <h1 className="text-2xl font-bold text-slate-800 mb-6">Dashboard</h1>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+        {[
+          {label:'Active Dogs',val:activeDogs,max:120,icon:'🐕'},
+          {label:'Trainers',val:trainers.length,icon:'👤'},
+          {label:'Upcoming Days',val:upcoming.length,icon:'📅'},
+          {label:'Completed',val:adventures.filter(a=>a.status==='completed').length,icon:'✅'},
+        ].map(s=>(
+          <div key={s.label} className="card p-4">
+            <div className="flex items-start justify-between">
+              <div><div className="text-2xl font-bold text-slate-800">{s.val}</div><div className="text-xs text-slate-500 mt-0.5">{s.label}</div>{s.max&&<div className="text-xs text-slate-400">of {s.max} max</div>}</div>
+              <span className="text-2xl">{s.icon}</span>
+            </div>
+            {s.max&&<div className="mt-2 h-1.5 bg-slate-100 rounded-full"><div className="h-full bg-forest-500 rounded-full" style={{width:`${(s.val/s.max)*100}%`}}></div></div>}
+          </div>
+        ))}
+      </div>
+
+      <h2 className="font-bold text-slate-700 mb-3">Upcoming Adventure Days</h2>
+      {upcoming.length===0 ? (
+        <div className="card p-8 text-center text-slate-400">
+          <div className="text-4xl mb-2">📅</div><p>No upcoming adventure days.</p>
+          <button onClick={()=>setView('schedule')} className="mt-3 text-forest-600 hover:underline text-sm font-medium">Schedule one now →</button>
+        </div>
+      ):(
+        <div className="space-y-3">
+          {upcoming.slice(0,5).map(a=>{
+            const aDogs=dogs.filter(d=>a.assignedDogs.includes(d.id));
+            const aTr=trainers.filter(t=>a.assignedTrainers.includes(t.id));
+            return (
+              <div key={a.id} className="card p-4 flex items-center gap-4">
+                <div className="flex-1">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="font-bold text-slate-800">{a.name}</span>
+                    <span className={`badge ${a.status==='in-progress'?'bg-amber-100 text-amber-700':'bg-forest-100 text-forest-700'}`}>{a.status}</span>
+                  </div>
+                  <div className="text-sm text-slate-500">{fmtDate(a.date)} · {a.startTime}–{a.endTime}</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {aTr.map(t=><span key={t.id} className="trainer-chip">👤 {t.name}</span>)}
+                    <span className="dog-chip">🐕 {aDogs.length} dogs</span>
+                  </div>
+                </div>
+                {a.destination&&<div className="text-xs text-slate-400 hidden sm:block max-w-xs truncate">📍 {a.destination}</div>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <h2 className="font-bold text-slate-700 mt-8 mb-3">Quick Actions</h2>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        {[{label:'Add Dog',icon:'🐕',view:'dogs'},{label:'Add Trainer',icon:'👤',view:'trainers'},{label:'Schedule Day',icon:'📅',view:'schedule'},{label:'Plan Routes',icon:'🗺️',view:'routes'}].map(q=>(
+          <button key={q.label} onClick={()=>setView(q.view)} className="card p-4 flex items-center gap-3 hover:shadow-md transition-shadow text-left">
+            <span className="text-xl">{q.icon}</span><span className="text-sm font-medium text-slate-700">{q.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   DOG FORM
+══════════════════════════════════════════════ */
+function DogForm({ dog, onSave, onCancel }){
+  const [form,setForm]=useState(dog||{name:'',breed:'Mixed',owner:'',phone:'',email:'',address:'',notes:'',active:true,weight:'',age:''});
+  const f=k=>e=>setForm(p=>({...p,[k]:e.target.value}));
+  const fb=k=>e=>setForm(p=>({...p,[k]:e.target.checked}));
+  return (
+    <form onSubmit={e=>{e.preventDefault();onSave(form)}} className="space-y-4">
+      <div className="grid grid-cols-2 gap-3">
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Dog Name *</label><input required value={form.name} onChange={f('name')} placeholder="Buddy" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Breed</label><select value={form.breed} onChange={f('breed')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm">{BREEDS.map(b=><option key={b}>{b}</option>)}</select></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Age (yrs)</label><input type="number" min="0" max="20" value={form.age} onChange={f('age')} placeholder="3" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Weight (lbs)</label><input type="number" min="1" max="300" value={form.weight} onChange={f('weight')} placeholder="45" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+      </div>
+      <hr className="border-slate-100" />
+      <div className="grid grid-cols-2 gap-3">
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Owner Name *</label><input required value={form.owner} onChange={f('owner')} placeholder="Jane Smith" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Phone</label><input type="tel" value={form.phone} onChange={f('phone')} placeholder="(555) 000-0000" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div className="col-span-2"><label className="block text-xs font-semibold text-slate-600 mb-1">Email</label><input type="email" value={form.email} onChange={f('email')} placeholder="owner@email.com" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+      </div>
+      <div><label className="block text-xs font-semibold text-slate-600 mb-1">Pickup / Drop-off Address *</label><input required value={form.address} onChange={f('address')} placeholder="123 Main St, Chicago, IL 60601" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+      <div><label className="block text-xs font-semibold text-slate-600 mb-1">Notes</label><textarea value={form.notes} onChange={f('notes')} rows={2} placeholder="Friendly with other dogs, needs leash…" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm resize-none" /></div>
+      <div className="flex items-center gap-2"><input type="checkbox" id="da" checked={form.active} onChange={fb('active')} /><label htmlFor="da" className="text-sm text-slate-600">Active (available for scheduling)</label></div>
+      <div className="flex gap-2 pt-1">
+        <button type="submit" className="flex-1 bg-forest-600 hover:bg-forest-700 text-white font-bold py-2.5 rounded-lg text-sm">Save Dog</button>
+        <button type="button" onClick={onCancel} className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   DOG MANAGER
+══════════════════════════════════════════════ */
+function DogManager(){
+  const { dogs, saveDog, deleteDog, toast } = useApp();
+  const [modal,setModal]=useState(false);
+  const [editing,setEditing]=useState(null);
+  const [search,setSearch]=useState('');
+  const [filter,setFilter]=useState('all');
+  const [saving,setSaving]=useState(false);
+
+  const filtered = useMemo(()=>dogs.filter(d=>{
+    const q=search.toLowerCase();
+    const m=!q||d.name.toLowerCase().includes(q)||d.owner.toLowerCase().includes(q)||d.breed.toLowerCase().includes(q);
+    const a=filter==='all'||(filter==='active'&&d.active)||(filter==='inactive'&&!d.active);
+    return m&&a;
+  }),[dogs,search,filter]);
+
+  const handleSave = async dog => {
+    setSaving(true);
+    const ok = await saveDog(dog, editing?.id);
+    if(ok){ setModal(false); setEditing(null); }
+    setSaving(false);
+  };
+
+  const activeCt = dogs.filter(d=>d.active).length;
+
+  return (
+    <div className="p-6 max-w-5xl mx-auto">
+      <div className="flex items-center gap-3 mb-6">
+        <div><h1 className="text-2xl font-bold text-slate-800">Dogs</h1><p className="text-sm text-slate-500">{activeCt} active of 120 max</p></div>
+        <button onClick={()=>{setEditing(null);setModal(true);}} disabled={activeCt>=120}
+          className="ml-auto bg-forest-600 hover:bg-forest-700 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-lg text-sm">+ Add Dog</button>
+      </div>
+      <div className="card p-3 mb-4 flex items-center gap-3">
+        <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">Capacity</span>
+        <div className="flex-1 h-3 bg-slate-100 rounded-full overflow-hidden"><div className={`h-full rounded-full transition-all ${activeCt>=110?'bg-red-400':activeCt>=90?'bg-amber-400':'bg-forest-500'}`} style={{width:`${(activeCt/120)*100}%`}}></div></div>
+        <span className={`text-xs font-bold ${activeCt>=110?'text-red-500':activeCt>=90?'text-amber-500':'text-forest-700'}`}>{activeCt}/120</span>
+      </div>
+      <div className="flex gap-2 mb-4">
+        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search dogs, owners, breeds…" className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-sm" />
+        <select value={filter} onChange={e=>setFilter(e.target.value)} className="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+          <option value="all">All</option><option value="active">Active</option><option value="inactive">Inactive</option>
+        </select>
+      </div>
+      {filtered.length===0?(
+        <div className="card p-8 text-center text-slate-400"><div className="text-4xl mb-2">🐕</div><p>{dogs.length===0?'No dogs yet. Add your first dog!':'No dogs match your search.'}</p></div>
+      ):(
+        <div className="grid gap-3">
+          {filtered.map(d=>(
+            <div key={d.id} className={`card p-4 flex items-start gap-4 ${!d.active?'opacity-60':''}`}>
+              <div className="w-10 h-10 bg-forest-100 rounded-full flex items-center justify-center text-lg flex-shrink-0">🐕</div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-slate-800">{d.name}</span>
+                  <span className="text-xs text-slate-500">{d.breed}{d.age?` · ${d.age}yr`:''}{d.weight?` · ${d.weight}lbs`:''}</span>
+                  {!d.active&&<span className="badge bg-slate-100 text-slate-500">Inactive</span>}
+                </div>
+                <div className="text-sm text-slate-600 mt-0.5">👤 {d.owner}{d.phone?` · ${d.phone}`:''}</div>
+                {d.address&&<div className="text-xs text-slate-400 mt-0.5 truncate">📍 {d.address}</div>}
+                {d.notes&&<div className="text-xs text-slate-400 mt-0.5 italic truncate">{d.notes}</div>}
+              </div>
+              <div className="flex gap-1 flex-shrink-0">
+                <button onClick={()=>saveDog({...d,active:!d.active},d.id)} className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-sm">{d.active?'⏸':'▶'}</button>
+                <button onClick={()=>{setEditing(d);setModal(true);}} className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-sm">✏️</button>
+                <button onClick={()=>deleteDog(d.id)} className="w-8 h-8 rounded-lg hover:bg-red-50 flex items-center justify-center text-sm">🗑</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <Modal open={modal} onClose={()=>{setModal(false);setEditing(null);}} title={editing?`Edit ${editing.name}`:'Add New Dog'}>
+        <DogForm dog={editing} onSave={handleSave} onCancel={()=>{setModal(false);setEditing(null);}} />
+        {saving&&<div className="text-center text-sm text-slate-400 mt-2">Saving…</div>}
+      </Modal>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   TRAINER FORM
+══════════════════════════════════════════════ */
+function TrainerForm({ trainer, onSave, onCancel }){
+  const [form,setForm]=useState(trainer||{name:'',phone:'',email:'',maxDogs:15,availability:{Sunday:false,Monday:true,Tuesday:true,Wednesday:true,Thursday:true,Friday:true,Saturday:false},certifications:'',notes:'',color:TRAINER_COLORS[Math.floor(Math.random()*TRAINER_COLORS.length)]});
+  const f=k=>e=>setForm(p=>({...p,[k]:e.target.type==='number'?+e.target.value:e.target.value}));
+  const toggleDay=day=>setForm(p=>({...p,availability:{...p.availability,[day]:!p.availability[day]}}));
+  return (
+    <form onSubmit={e=>{e.preventDefault();onSave(form)}} className="space-y-4">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="col-span-2"><label className="block text-xs font-semibold text-slate-600 mb-1">Trainer Name *</label><input required value={form.name} onChange={f('name')} placeholder="Alex Johnson" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Phone</label><input type="tel" value={form.phone} onChange={f('phone')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Email</label><input type="email" value={form.email} onChange={f('email')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Max Dogs/Day</label><input type="number" min="1" max="120" value={form.maxDogs} onChange={f('maxDogs')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Map Color</label><div className="flex gap-1.5 mt-1">{TRAINER_COLORS.map(c=><button key={c} type="button" onClick={()=>setForm(p=>({...p,color:c}))} className={`w-6 h-6 rounded-full transition-transform ${form.color===c?'scale-125 ring-2 ring-offset-1 ring-slate-400':''}`} style={{background:c}} />)}</div></div>
+      </div>
+      <div><label className="block text-xs font-semibold text-slate-600 mb-2">Availability</label><div className="flex gap-1.5 flex-wrap">{DAYS.map(day=><button key={day} type="button" onClick={()=>toggleDay(day)} className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${form.availability[day]?'bg-forest-100 border-forest-300 text-forest-700':'bg-slate-50 border-slate-200 text-slate-400'}`}>{day.slice(0,3)}</button>)}</div></div>
+      <div><label className="block text-xs font-semibold text-slate-600 mb-1">Certifications</label><input value={form.certifications} onChange={f('certifications')} placeholder="AKC Canine Good Citizen, Pet First Aid…" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+      <div><label className="block text-xs font-semibold text-slate-600 mb-1">Notes</label><textarea value={form.notes} onChange={f('notes')} rows={2} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm resize-none" /></div>
+      <div className="flex gap-2 pt-1">
+        <button type="submit" className="flex-1 bg-forest-600 hover:bg-forest-700 text-white font-bold py-2.5 rounded-lg text-sm">Save Trainer</button>
+        <button type="button" onClick={onCancel} className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   TRAINER MANAGER
+══════════════════════════════════════════════ */
+function TrainerManager(){
+  const { trainers, saveTrainer, deleteTrainer } = useApp();
+  const [modal,setModal]=useState(false);
+  const [editing,setEditing]=useState(null);
+
+  const handleSave = async t => { await saveTrainer(t, editing?.id); setModal(false); setEditing(null); };
+
+  return (
+    <div className="p-6 max-w-4xl mx-auto">
+      <div className="flex items-center gap-4 mb-6">
+        <div><h1 className="text-2xl font-bold text-slate-800">Trainers</h1><p className="text-sm text-slate-500">{trainers.length} registered</p></div>
+        <button onClick={()=>{setEditing(null);setModal(true);}} className="ml-auto bg-forest-600 hover:bg-forest-700 text-white font-bold px-4 py-2 rounded-lg text-sm">+ Add Trainer</button>
+      </div>
+      {trainers.length===0?(
+        <div className="card p-8 text-center text-slate-400"><div className="text-4xl mb-2">👤</div><p>No trainers yet.</p></div>
+      ):(
+        <div className="grid gap-4">
+          {trainers.map(t=>(
+            <div key={t.id} className="card p-5">
+              <div className="flex items-start gap-4">
+                <div className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-sm flex-shrink-0" style={{background:t.color}}>{t.name.split(' ').map(n=>n[0]).join('').slice(0,2).toUpperCase()}</div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-1"><span className="font-bold text-slate-800">{t.name}</span><span className="badge bg-bark-100 text-bark-700">Max {t.maxDogs} dogs</span></div>
+                  <div className="text-sm text-slate-500 space-y-0.5">{t.phone&&<div>📞 {t.phone}</div>}{t.email&&<div>✉️ {t.email}</div>}{t.certifications&&<div>🏆 {t.certifications}</div>}</div>
+                  <div className="flex gap-1 mt-2 flex-wrap">{DAYS.map(day=><span key={day} className={`px-2 py-0.5 rounded text-xs font-semibold ${t.availability[day]?'bg-forest-100 text-forest-700':'bg-slate-100 text-slate-300'}`}>{day.slice(0,3)}</span>)}</div>
+                </div>
+                <div className="flex gap-1">
+                  <button onClick={()=>{setEditing(t);setModal(true);}} className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center">✏️</button>
+                  <button onClick={()=>deleteTrainer(t.id)} className="w-8 h-8 rounded-lg hover:bg-red-50 flex items-center justify-center">🗑</button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <Modal open={modal} onClose={()=>{setModal(false);setEditing(null);}} title={editing?`Edit ${editing.name}`:'Add Trainer'}>
+        <TrainerForm trainer={editing} onSave={handleSave} onCancel={()=>{setModal(false);setEditing(null);}} />
+      </Modal>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   ADVENTURE FORM
+══════════════════════════════════════════════ */
+function AdventureForm({ adventure, onSave, onCancel }){
+  const { dogs, trainers } = useApp();
+  const activeDogs = dogs.filter(d=>d.active);
+  const [form,setForm]=useState(adventure||{name:'',date:new Date().toISOString().split('T')[0],destination:'',startTime:'08:00',endTime:'17:00',assignedDogs:[],assignedTrainers:[],notes:'',status:'scheduled',groups:[]});
+  const f=k=>e=>setForm(p=>({...p,[k]:e.target.value}));
+  const toggleDog=id=>setForm(p=>({...p,assignedDogs:p.assignedDogs.includes(id)?p.assignedDogs.filter(x=>x!==id):[...p.assignedDogs,id]}));
+  const toggleTrainer=id=>setForm(p=>({...p,assignedTrainers:p.assignedTrainers.includes(id)?p.assignedTrainers.filter(x=>x!==id):[...p.assignedTrainers,id]}));
+  const autoDistribute=()=>{
+    if(!form.assignedTrainers.length){alert('Select at least one trainer first');return;}
+    const tList=trainers.filter(t=>form.assignedTrainers.includes(t.id));
+    const groups=tList.map(t=>({trainerId:t.id,dogIds:[]}));
+    [...form.assignedDogs].forEach((did,i)=>groups[i%groups.length].dogIds.push(did));
+    setForm(p=>({...p,groups}));
+  };
+  const dayOfWeek=form.date?DAYS[new Date(form.date+'T12:00:00').getDay()]:'';
+  const availTr=trainers.filter(t=>!form.date||t.availability[dayOfWeek]);
+
+  return (
+    <form onSubmit={e=>{e.preventDefault();onSave({...form,groups:form.groups.length>0?form.groups:form.assignedTrainers.map(tid=>({trainerId:tid,dogIds:[...form.assignedDogs]}))});}} className="space-y-5">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="col-span-2"><label className="block text-xs font-semibold text-slate-600 mb-1">Adventure Name *</label><input required value={form.name} onChange={f('name')} placeholder="Trail Run at Riverside Park" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Date *</label><input required type="date" value={form.date} onChange={f('date')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Status</label><select value={form.status} onChange={f('status')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white"><option value="scheduled">Scheduled</option><option value="in-progress">In Progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">Start Time</label><input type="time" value={form.startTime} onChange={f('startTime')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div><label className="block text-xs font-semibold text-slate-600 mb-1">End Time</label><input type="time" value={form.endTime} onChange={f('endTime')} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+        <div className="col-span-2"><label className="block text-xs font-semibold text-slate-600 mb-1">Destination</label><input value={form.destination} onChange={f('destination')} placeholder="Riverside Park, 123 Park Rd, City, State" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" /></div>
+      </div>
+      <div>
+        <label className="block text-xs font-semibold text-slate-600 mb-2">Assign Trainers {dayOfWeek&&<span className="font-normal text-slate-400">(available on {dayOfWeek})</span>}</label>
+        {!trainers.length?<p className="text-xs text-slate-400">No trainers yet</p>:(
+          <div className="flex flex-wrap gap-1.5">{trainers.map(t=><button key={t.id} type="button" onClick={()=>toggleTrainer(t.id)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${form.assignedTrainers.includes(t.id)?'border-transparent text-white shadow-sm':availTr.includes(t)?'border-slate-200 bg-white text-slate-600':'border-slate-100 bg-slate-50 text-slate-300'}`} style={form.assignedTrainers.includes(t.id)?{background:t.color}:{}}>{t.name}</button>)}</div>
+        )}
+      </div>
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <label className="text-xs font-semibold text-slate-600">Assign Dogs ({form.assignedDogs.length} selected)</label>
+          <div className="flex gap-1">
+            <button type="button" onClick={()=>setForm(p=>({...p,assignedDogs:activeDogs.map(d=>d.id)}))} className="text-xs text-forest-600 hover:underline">All</button>
+            <span className="text-slate-300">|</span>
+            <button type="button" onClick={()=>setForm(p=>({...p,assignedDogs:[]}))} className="text-xs text-slate-400 hover:underline">None</button>
+          </div>
+        </div>
+        <div className="border border-slate-200 rounded-lg overflow-hidden max-h-44 overflow-y-auto">
+          {!activeDogs.length?<p className="p-3 text-xs text-slate-400">No active dogs</p>:activeDogs.map((d,i)=>(
+            <label key={d.id} className={`flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-slate-50 ${i>0?'border-t border-slate-100':''}`}>
+              <input type="checkbox" checked={form.assignedDogs.includes(d.id)} onChange={()=>toggleDog(d.id)} />
+              <span className="text-sm font-medium text-slate-700">{d.name}</span>
+              <span className="text-xs text-slate-400">{d.breed} · {d.owner}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+      {form.assignedTrainers.length>0&&form.assignedDogs.length>0&&(
+        <div className="bg-slate-50 rounded-lg p-3">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-semibold text-slate-600">Dog Groups</span>
+            <button type="button" onClick={autoDistribute} className="text-xs bg-forest-100 text-forest-700 hover:bg-forest-200 px-2.5 py-1 rounded-lg font-semibold">⚡ Auto-distribute</button>
+          </div>
+          {form.groups.length>0&&<div className="space-y-1 mt-1">{form.groups.map(g=>{const t=trainers.find(x=>x.id===g.trainerId);return t&&<div key={g.trainerId} className="flex items-center gap-2 text-xs"><div className="w-2.5 h-2.5 rounded-full" style={{background:t.color}}></div><span className="font-medium">{t.name}:</span><span className="text-slate-500">{g.dogIds.length} dogs</span></div>;})}</div>}
+        </div>
+      )}
+      <div><label className="block text-xs font-semibold text-slate-600 mb-1">Notes</label><textarea value={form.notes} onChange={f('notes')} rows={2} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm resize-none" /></div>
+      <div className="flex gap-2">
+        <button type="submit" className="flex-1 bg-forest-600 hover:bg-forest-700 text-white font-bold py-2.5 rounded-lg text-sm">Save</button>
+        <button type="button" onClick={onCancel} className="px-4 border border-slate-200 rounded-lg text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   SCHEDULE
+══════════════════════════════════════════════ */
+function Schedule(){
+  const { dogs, trainers, adventures, saveAdventure, deleteAdventure } = useApp();
+  const [modal,setModal]=useState(false);
+  const [editing,setEditing]=useState(null);
+  const [filter,setFilter]=useState('upcoming');
+  const today=new Date().toISOString().split('T')[0];
+
+  const filtered = useMemo(()=>{
+    let list=[...adventures].sort((a,b)=>a.date.localeCompare(b.date));
+    if(filter==='upcoming') list=list.filter(a=>a.date>=today&&a.status!=='cancelled');
+    if(filter==='past')     list=list.filter(a=>a.date<today||a.status==='completed');
+    if(filter==='cancelled')list=list.filter(a=>a.status==='cancelled');
+    return list;
+  },[adventures,filter,today]);
+
+  const S={scheduled:'bg-blue-100 text-blue-700','in-progress':'bg-amber-100 text-amber-700',completed:'bg-green-100 text-green-700',cancelled:'bg-slate-100 text-slate-500'};
+
+  return (
+    <div className="p-6 max-w-5xl mx-auto">
+      <div className="flex items-center gap-3 mb-6">
+        <div><h1 className="text-2xl font-bold text-slate-800">Schedule</h1><p className="text-sm text-slate-500">{adventures.length} total days</p></div>
+        <button onClick={()=>{setEditing(null);setModal(true);}} className="ml-auto bg-forest-600 hover:bg-forest-700 text-white font-bold px-4 py-2 rounded-lg text-sm">+ New Day</button>
+      </div>
+      <div className="flex gap-1 mb-4 bg-slate-100 p-1 rounded-lg w-fit">
+        {['upcoming','past','all','cancelled'].map(f=><button key={f} onClick={()=>setFilter(f)} className={`px-3 py-1.5 rounded-md text-xs font-semibold capitalize transition-colors ${filter===f?'bg-white text-slate-800 shadow-sm':'text-slate-500 hover:text-slate-700'}`}>{f}</button>)}
+      </div>
+      {filtered.length===0?(
+        <div className="card p-8 text-center text-slate-400"><div className="text-4xl mb-2">📅</div><p>{adventures.length===0?'No adventure days yet.':'Nothing here.'}</p></div>
+      ):(
+        <div className="space-y-3">
+          {filtered.map(a=>{
+            const aDogs=dogs.filter(d=>a.assignedDogs.includes(d.id));
+            const aTr=trainers.filter(t=>a.assignedTrainers.includes(t.id));
+            return (
+              <div key={a.id} className={`card p-5 ${a.status==='cancelled'?'opacity-60':''}`}>
+                <div className="flex items-start gap-3">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2 flex-wrap mb-1">
+                      <span className="font-bold text-slate-800">{a.name}</span>
+                      <span className={`badge ${S[a.status]||'bg-slate-100 text-slate-500'}`}>{a.status}</span>
+                    </div>
+                    <div className="text-sm text-slate-500">{fmtDate(a.date)} · {a.startTime}–{a.endTime}</div>
+                    {a.destination&&<div className="text-xs text-slate-400 mt-0.5">📍 {a.destination}</div>}
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {aTr.map(t=><span key={t.id} className="trainer-chip" style={{background:t.color+'20',color:t.color}}>👤 {t.name}</span>)}
+                      <span className="dog-chip">🐕 {aDogs.length} dogs</span>
+                    </div>
+                  </div>
+                  <div className="flex gap-1 flex-shrink-0 flex-wrap justify-end">
+                    {a.status==='scheduled'&&<button onClick={()=>saveAdventure({...a,status:'in-progress'},a.id)} className="px-2 py-1 text-xs bg-amber-100 text-amber-700 hover:bg-amber-200 rounded-lg font-semibold">▶ Start</button>}
+                    {a.status==='in-progress'&&<button onClick={()=>saveAdventure({...a,status:'completed'},a.id)} className="px-2 py-1 text-xs bg-green-100 text-green-700 hover:bg-green-200 rounded-lg font-semibold">✔ Done</button>}
+                    <button onClick={()=>{setEditing(a);setModal(true);}} className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-sm">✏️</button>
+                    <button onClick={()=>deleteAdventure(a.id)} className="w-8 h-8 rounded-lg hover:bg-red-50 flex items-center justify-center text-sm">🗑</button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <Modal open={modal} wide onClose={()=>{setModal(false);setEditing(null);}} title={editing?'Edit Adventure Day':'New Adventure Day'}>
+        <AdventureForm adventure={editing} onSave={async a=>{await saveAdventure(a,editing?.id);setModal(false);setEditing(null);}} onCancel={()=>{setModal(false);setEditing(null);}} />
+      </Modal>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   LEAFLET MAP
+══════════════════════════════════════════════ */
+function LeafletMap({ routes, destination, dogs, trainers }){
+  const mapElRef=useRef(null),mapRef=useRef(null),lgRef=useRef(null);
+  const [loading,setLoading]=useState(false);
+  const [status,setStatus]=useState('');
+  const [results,setResults]=useState([]);
+  const [geoErrors,setGeoErrors]=useState([]);
+
+  useEffect(()=>{
+    if(!mapElRef.current||mapRef.current) return;
+    mapRef.current=L.map(mapElRef.current).setView([39.5,-98.35],4);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>',subdomains:'abcd',maxZoom:20}).addTo(mapRef.current);
+    lgRef.current=L.layerGroup().addTo(mapRef.current);
+  },[]);
+
+  const makeIcon=(color,label)=>L.divIcon({className:'',html:`<div class="stop-marker" style="background:${color}">${label}</div>`,iconSize:[28,28],iconAnchor:[14,14],popupAnchor:[0,-16]});
+  const destIcon=()=>L.divIcon({className:'',html:`<div class="dest-marker">🏕️</div>`,iconSize:[32,32],iconAnchor:[16,16],popupAnchor:[0,-18]});
+
+  const calcRoutes=useCallback(async()=>{
+    if(!mapRef.current) return;
+    setLoading(true); setResults([]); setGeoErrors([]);
+    lgRef.current.clearLayers();
+    const allBounds=[],newResults=[],newGeoErrors=[];
+    let destCoord=null;
+    if(destination){ setStatus('📍 Geocoding destination…'); destCoord=await nominatimGeocode(destination); }
+
+    for(const route of routes){
+      const trainer=trainers.find(t=>t.id===route.trainerId);
+      if(!trainer) continue;
+      const routeDogs=dogs.filter(d=>route.dogIds.includes(d.id));
+      if(!routeDogs.length) continue;
+
+      const coords=[];
+      for(let i=0;i<routeDogs.length;i++){
+        setStatus(`🐕 Geocoding ${trainer.name}'s dogs… (${i+1}/${routeDogs.length})`);
+        const g=await nominatimGeocode(routeDogs[i].address);
+        if(!g) newGeoErrors.push({dogName:routeDogs[i].name,address:routeDogs[i].address,trainerName:trainer.name});
+        coords.push(g);
+      }
+
+      const validPairs=routeDogs.map((d,i)=>({dog:d,coord:coords[i]})).filter(p=>p.coord);
+      if(!validPairs.length){ setGeoErrors([...newGeoErrors]); continue; }
+
+      const BATCH=24;
+      for(let b=0;b<validPairs.length;b+=BATCH){
+        const batch=validPairs.slice(b,b+BATCH);
+        const bCoords=batch.map(p=>p.coord);
+        const allCoords=destCoord?[...bCoords,destCoord]:bCoords;
+        setStatus(`🗺️ Routing for ${trainer.name}…`);
+        let geoLine=null,optOrder=null,dist=0,dur=0;
+        try{
+          const osrm=await osrmTrip(allCoords);
+          if(osrm){
+            const trip=osrm.trips[0];
+            geoLine=trip.geometry.coordinates.map(([lng,lat])=>[lat,lng]);
+            dist=trip.distance; dur=trip.duration;
+            const dw=osrm.waypoints.slice(0,batch.length);
+            optOrder=new Array(batch.length);
+            dw.forEach((wp,oi)=>{ optOrder[wp.waypoint_index]=oi; });
+          }
+        }catch(e){ console.warn(e); }
+
+        if(geoLine){ L.polyline(geoLine,{color:trainer.color,weight:5,opacity:.8}).addTo(lgRef.current); geoLine.forEach(p=>allBounds.push(p)); }
+
+        const dispOrder=optOrder?optOrder.filter(i=>i!==undefined).map(i=>batch[i]):batch;
+        dispOrder.forEach(({dog,coord},si)=>{
+          const m=L.marker([coord.lat,coord.lng],{icon:makeIcon(trainer.color,si+1)});
+          m.bindPopup(`<strong>${dog.name}</strong><br/><small>${dog.breed} · ${dog.owner}</small><br/><small style="color:#64748b">${dog.address}</small>`);
+          m.addTo(lgRef.current); allBounds.push([coord.lat,coord.lng]);
+        });
+        if(destCoord&&b===0){ const dm=L.marker([destCoord.lat,destCoord.lng],{icon:destIcon()}); dm.bindPopup(`<strong>🏕️ Destination</strong><br/><small>${destination}</small>`); dm.addTo(lgRef.current); allBounds.push([destCoord.lat,destCoord.lng]); }
+        newResults.push({trainer,dogs:dispOrder.map(p=>p.dog),distance:dist?((dist/1609).toFixed(1)+' mi'):'—',duration:dur?(Math.round(dur/60)+' min'):'—'});
+      }
+    }
+    if(allBounds.length) mapRef.current.fitBounds(allBounds,{padding:[32,32]});
+    setResults(newResults); setGeoErrors(newGeoErrors); setLoading(false); setStatus('');
+  },[routes,destination,dogs,trainers]);
+
+  return (
+    <div>
+      <div ref={mapElRef} className="map-container mb-3" />
+      <button onClick={calcRoutes} disabled={loading||!routes.length} className="w-full bg-forest-600 hover:bg-forest-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-lg text-sm flex items-center justify-center gap-2 transition-colors">
+        {loading?<><span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin flex-shrink-0"></span><span className="truncate">{status||'Calculating…'}</span></>:'🗺️ Calculate Optimised Routes (free · no API key)'}
+      </button>
+      {geoErrors.length>0&&(
+        <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+          <p className="text-xs font-bold text-amber-700 mb-1">⚠️ {geoErrors.length} address{geoErrors.length>1?'es':''} could not be found — skipped:</p>
+          {geoErrors.map((e,i)=><p key={i} className="text-xs text-amber-700"><strong>{e.dogName}</strong> — <em>{e.address}</em></p>)}
+          <p className="text-xs text-amber-600 mt-1.5">Use full addresses like "123 Main St, Chicago, IL 60601" in the Dogs tab.</p>
+        </div>
+      )}
+      {results.length>0&&(
+        <div className="mt-4 space-y-3">
+          {results.map((r,i)=>(
+            <div key={i} className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="flex items-center gap-2 px-3 py-2.5" style={{background:r.trainer.color+'18',borderBottom:`2px solid ${r.trainer.color}`}}>
+                <div className="w-3 h-3 rounded-full flex-shrink-0" style={{background:r.trainer.color}}></div>
+                <span className="font-bold text-sm text-slate-800">{r.trainer.name}</span>
+                <span className="text-xs text-slate-500">{r.dogs.length} dogs</span>
+                <span className="ml-auto text-xs font-semibold text-slate-600">{r.distance} · {r.duration}</span>
+              </div>
+              <div className="p-2">
+                {r.dogs.map((dog,si)=>(
+                  <div key={dog.id} className="route-step flex items-start gap-2">
+                    <span className="font-bold flex-shrink-0 w-4">{si+1}.</span>
+                    <span><strong>{dog.name}</strong> ({dog.breed}) — <span className="text-slate-500">{dog.owner}</span><br/><span className="text-slate-400 text-xs">{dog.address}</span></span>
+                  </div>
+                ))}
+                {destination&&<div className="route-step flex gap-2" style={{borderColor:'#f59e0b'}}><span>🏕️</span><span><strong>Destination</strong><br/><span className="text-xs text-slate-400">{destination}</span></span></div>}
+              </div>
+            </div>
+          ))}
+          <p className="text-xs text-slate-400 text-center">Powered by <a href="https://www.openstreetmap.org" target="_blank" className="underline">OpenStreetMap</a> · <a href="http://project-osrm.org" target="_blank" className="underline">OSRM</a> · <a href="https://nominatim.org" target="_blank" className="underline">Nominatim</a> — 100% free</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   ROUTES VIEW
+══════════════════════════════════════════════ */
+function Routes(){
+  const { dogs, trainers, adventures } = useApp();
+  const [selId,setSelId]=useState('');
+  const activeAdv=adventures.filter(a=>a.status!=='cancelled').sort((a,b)=>a.date.localeCompare(b.date));
+  const adv=activeAdv.find(a=>a.id===selId);
+  const routes=useMemo(()=>{
+    if(!adv) return [];
+    if(adv.groups?.length) return adv.groups;
+    const ts=adv.assignedTrainers;
+    if(!ts.length) return adv.assignedDogs.length?[{trainerId:'fallback',dogIds:adv.assignedDogs}]:[];
+    return ts.map((tid,i)=>({trainerId:tid,dogIds:adv.assignedDogs.filter((_,j)=>j%ts.length===i)}));
+  },[adv]);
+
+  return (
+    <div className="p-6 max-w-5xl mx-auto">
+      <h1 className="text-2xl font-bold text-slate-800 mb-1">Route Planner</h1>
+      <p className="text-sm text-slate-500 mb-5">Optimised pickup & drop-off routes — free, no API key needed</p>
+      <div className="card p-4 mb-5">
+        <label className="block text-xs font-semibold text-slate-600 mb-1.5">Select Adventure Day</label>
+        <select value={selId} onChange={e=>setSelId(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+          <option value="">— Choose an adventure day —</option>
+          {activeAdv.map(a=><option key={a.id} value={a.id}>{fmtDate(a.date)} — {a.name} ({a.assignedDogs.length} dogs)</option>)}
+        </select>
+      </div>
+      {adv?(
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="space-y-3">
+            <div className="card p-4">
+              <h3 className="font-bold text-slate-700 mb-3">📋 Summary</h3>
+              <div className="space-y-1.5 text-sm">
+                <div><span className="text-slate-500">Date:</span> <span className="font-medium">{fmtDate(adv.date)}</span></div>
+                <div><span className="text-slate-500">Time:</span> <span className="font-medium">{adv.startTime}–{adv.endTime}</span></div>
+                {adv.destination&&<div><span className="text-slate-500">Destination:</span> <span className="font-medium text-xs">{adv.destination}</span></div>}
+                <div><span className="text-slate-500">Dogs:</span> <span className="font-medium">{adv.assignedDogs.length}</span></div>
+              </div>
+            </div>
+            <div className="card p-4">
+              <h3 className="font-bold text-slate-700 mb-3">👥 Groups</h3>
+              {routes.map(r=>{
+                const trainer=trainers.find(t=>t.id===r.trainerId)||{name:'All',color:'#22c55e'};
+                const rDogs=dogs.filter(d=>r.dogIds.includes(d.id));
+                return <div key={r.trainerId} className="mb-2"><div className="flex items-center gap-1.5 mb-1"><div className="w-2.5 h-2.5 rounded-full" style={{background:trainer.color}}></div><span className="font-semibold text-sm text-slate-700">{trainer.name}</span><span className="text-xs text-slate-400">({rDogs.length})</span></div><div className="pl-4 flex flex-wrap">{rDogs.map(d=><span key={d.id} className="dog-chip">{d.name}</span>)}</div></div>;
+              })}
+            </div>
+            <div className="card p-3 bg-blue-50 border border-blue-100">
+              <p className="text-xs text-blue-700">ℹ️ Addresses geocode at 1/sec. Previously cached addresses load instantly.</p>
+            </div>
+          </div>
+          <div className="lg:col-span-2 card p-4">
+            <h3 className="font-bold text-slate-700 mb-3">🗺️ Route Map</h3>
+            <LeafletMap routes={routes} destination={adv.destination} dogs={dogs} trainers={trainers} />
+          </div>
+        </div>
+      ):(
+        <div className="card p-10 text-center text-slate-400">
+          <div className="text-5xl mb-3">🗺️</div>
+          <p>{activeAdv.length===0?'No adventure days scheduled yet.':'Select an adventure day to plan routes.'}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   TEAM MANAGER
+══════════════════════════════════════════════ */
+function TeamManager(){
+  const { org, session, userRole, toast } = useApp();
+  const db=getDb();
+  const [members,setMembers]=useState([]);
+  const [invites,setInvites]=useState([]);
+  const [loading,setLoading]=useState(true);
+  const [modal,setModal]=useState(false);
+  const [invEmail,setInvEmail]=useState('');
+  const [invRole,setInvRole]=useState('member');
+  const [creating,setCreating]=useState(false);
+  const [copiedId,setCopiedId]=useState(null);
+
+  const appUrl = window.location.origin + window.location.pathname;
+  const canManage = userRole==='owner'||userRole==='admin';
+
+  const loadTeam = useCallback(async()=>{
+    if(!org) return;
+    setLoading(true);
+    const [mRes,iRes]=await Promise.all([
+      db.from('organization_members').select('id,role,user_id,created_at').eq('org_id',org.id),
+      db.from('invitations').select('*').eq('org_id',org.id).is('accepted_at',null)
+    ]);
+    // Fetch user emails via auth (Supabase doesn't expose emails directly from org_members)
+    // We'll just show user_id shortened as a fallback; in production you'd store email on signup
+    setMembers(mRes.data||[]);
+    setInvites(iRes.data||[]);
+    setLoading(false);
+  },[org,db]);
+
+  useEffect(()=>{ loadTeam(); },[loadTeam]);
+
+  const createInvite = async e => {
+    e.preventDefault(); setCreating(true);
+    try {
+      const { data, error } = await db.from('invitations').insert({ org_id:org.id, email:invEmail||null, role:invRole, invited_by:session.user.id }).select().single();
+      if(error) throw error;
+      setInvites(p=>[...p,data]); setModal(false); setInvEmail(''); setInvRole('member');
+      toast('Invite link created!','success');
+    } catch(e){ toast(e.message,'error'); }
+    setCreating(false);
+  };
+
+  const deleteInvite = async id => {
+    const { error } = await db.from('invitations').delete().eq('id',id);
+    if(error){ toast(error.message,'error'); return; }
+    setInvites(p=>p.filter(i=>i.id!==id));
+  };
+
+  const removeMember = async (memberId, userId) => {
+    if(userId===session.user.id){ toast("You can't remove yourself",'error'); return; }
+    if(!confirm('Remove this member?')) return;
+    const { error } = await db.from('organization_members').delete().eq('id',memberId);
+    if(error){ toast(error.message,'error'); return; }
+    setMembers(p=>p.filter(m=>m.id!==memberId));
+    toast('Member removed','success');
+  };
+
+  const changeRole = async (memberId, newRole) => {
+    const { error } = await db.from('organization_members').update({role:newRole}).eq('id',memberId);
+    if(error){ toast(error.message,'error'); return; }
+    setMembers(p=>p.map(m=>m.id===memberId?{...m,role:newRole}:m));
+    toast('Role updated','success');
+  };
+
+  const copyLink = (token, id) => {
+    navigator.clipboard.writeText(`${appUrl}?invite=${token}`);
+    setCopiedId(id); setTimeout(()=>setCopiedId(null),2000);
+    toast('Invite link copied!','success');
+  };
+
+  const ROLE_BADGE = { owner:'bg-purple-100 text-purple-700', admin:'bg-blue-100 text-blue-700', member:'bg-slate-100 text-slate-600' };
+
+  if(loading) return <div className="p-6 text-center text-slate-400"><div className="text-3xl mb-2">⏳</div><p>Loading team…</p></div>;
+
+  return (
+    <div className="p-6 max-w-3xl mx-auto">
+      <div className="flex items-center gap-3 mb-6">
+        <div><h1 className="text-2xl font-bold text-slate-800">Team</h1><p className="text-sm text-slate-500">{members.length} member{members.length!==1?'s':''} · {org?.name}</p></div>
+        {canManage&&<button onClick={()=>setModal(true)} className="ml-auto bg-forest-600 hover:bg-forest-700 text-white font-bold px-4 py-2 rounded-lg text-sm">+ Invite Member</button>}
+      </div>
+
+      {/* Members */}
+      <h2 className="font-bold text-slate-600 text-sm mb-2 uppercase tracking-wide">Members</h2>
+      <div className="card mb-6 divide-y divide-slate-100">
+        {members.map(m=>(
+          <div key={m.id} className="flex items-center gap-3 p-4">
+            <div className="w-9 h-9 bg-forest-100 rounded-full flex items-center justify-center text-sm flex-shrink-0">👤</div>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-semibold text-slate-700 truncate">{m.user_id===session.user.id?`${session.user.email} (you)`:m.user_id.slice(0,8)+'…'}</div>
+              <div className="text-xs text-slate-400">Joined {new Date(m.created_at).toLocaleDateString()}</div>
+            </div>
+            {canManage&&m.user_id!==session.user.id?(
+              <div className="flex items-center gap-2">
+                <select value={m.role} onChange={e=>changeRole(m.id,e.target.value)} className="text-xs border border-slate-200 rounded-lg px-2 py-1 bg-white">
+                  <option value="member">Member</option>
+                  <option value="admin">Admin</option>
+                  {userRole==='owner'&&<option value="owner">Owner</option>}
+                </select>
+                <button onClick={()=>removeMember(m.id,m.user_id)} className="w-7 h-7 rounded-lg hover:bg-red-50 hover:text-red-500 flex items-center justify-center text-sm transition-colors">✕</button>
+              </div>
+            ):(
+              <span className={`badge ${ROLE_BADGE[m.role]||'bg-slate-100 text-slate-500'}`}>{m.role}</span>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {/* Pending invites */}
+      {canManage&&(
+        <>
+          <h2 className="font-bold text-slate-600 text-sm mb-2 uppercase tracking-wide">Pending Invitations</h2>
+          {invites.length===0?(
+            <div className="card p-5 text-center text-slate-400 text-sm mb-6">No pending invitations</div>
+          ):(
+            <div className="card mb-6 divide-y divide-slate-100">
+              {invites.map(inv=>(
+                <div key={inv.id} className="p-4">
+                  <div className="flex items-start gap-2">
+                    <div className="flex-1 min-w-0">
+                      {inv.email&&<div className="text-sm font-medium text-slate-700">{inv.email}</div>}
+                      <div className="text-xs text-slate-400 mt-0.5">Role: <strong>{inv.role}</strong> · Created {new Date(inv.created_at).toLocaleDateString()}</div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <code className="text-xs bg-slate-100 px-2 py-1 rounded text-slate-600 truncate max-w-xs block">{appUrl}?invite={inv.token}</code>
+                      </div>
+                    </div>
+                    <div className="flex gap-1 flex-shrink-0">
+                      <button onClick={()=>copyLink(inv.token,inv.id)} className={`px-2 py-1 text-xs rounded-lg font-semibold transition-colors ${copiedId===inv.id?'bg-green-100 text-green-700':'bg-slate-100 hover:bg-slate-200 text-slate-700'}`}>
+                        {copiedId===inv.id?'✅ Copied':'📋 Copy Link'}
+                      </button>
+                      <button onClick={()=>deleteInvite(inv.id)} className="w-7 h-7 rounded-lg hover:bg-red-50 hover:text-red-500 flex items-center justify-center text-sm">✕</button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* How invites work */}
+      <div className="card p-4 bg-blue-50 border border-blue-100">
+        <p className="text-xs font-bold text-blue-700 mb-1">How inviting works</p>
+        <ol className="text-xs text-blue-600 space-y-0.5 list-decimal list-inside">
+          <li>Click "Invite Member" and choose their role</li>
+          <li>Copy the generated link and send it to them (email, Slack, text, etc.)</li>
+          <li>They click the link, create an account, and automatically join your workspace</li>
+          <li>All users in your workspace share the same dogs, trainers, and schedule in real time</li>
+        </ol>
+      </div>
+
+      {/* Invite modal */}
+      <Modal open={modal} onClose={()=>setModal(false)} title="Invite a Team Member">
+        <form onSubmit={createInvite} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Their Email (optional — just for your reference)</label>
+            <input type="email" value={invEmail} onChange={e=>setInvEmail(e.target.value)} placeholder="colleague@company.com" className="w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Role</label>
+            <select value={invRole} onChange={e=>setInvRole(e.target.value)} className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+              <option value="member">Member — can view and edit everything</option>
+              <option value="admin">Admin — can also manage team and invites</option>
+            </select>
+          </div>
+          <div className="bg-slate-50 rounded-lg p-3 text-xs text-slate-500">
+            This generates a unique invite link. Copy it and send it to your team member however you like — they'll sign up and join your workspace automatically.
+          </div>
+          <div className="flex gap-2">
+            <button type="submit" disabled={creating} className="flex-1 bg-forest-600 hover:bg-forest-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg text-sm">
+              {creating?'⏳ Creating…':'🔗 Generate Invite Link'}
+            </button>
+            <button type="button" onClick={()=>setModal(false)} className="px-4 border border-slate-200 rounded-lg text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   LOADING SCREEN
+══════════════════════════════════════════════ */
+function LoadingScreen({ msg }){
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-forest-700 to-forest-900 flex items-center justify-center">
+      <div className="text-center text-white">
+        <div className="text-5xl mb-4">🐾</div>
+        <div className="w-8 h-8 border-3 border-white border-t-transparent rounded-full animate-spin mx-auto mb-3" style={{borderWidth:3}}></div>
+        <p className="text-forest-200 text-sm">{msg||'Loading…'}</p>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════
+   MAIN APP
+══════════════════════════════════════════════ */
+function App(){
+  const [sbConfig, setSbConfig] = useState(()=>ls.get('das_sb',null));
+  const [initializing, setInitializing] = useState(true);
+  const [session, setSession]   = useState(null);
+  const [org, setOrg]           = useState(null);
+  const [userRole, setUserRole] = useState('member');
+  const [dogs, setDogs]         = useState([]);
+  const [trainers, setTrainers] = useState([]);
+  const [adventures, setAdv]    = useState([]);
+  const [toasts, setToasts]     = useState([]);
+  const [view, setView]         = useState('dashboard');
+  const [inviteInfo, setInviteInfo] = useState(null);
+  const channelRef = useRef(null);
+
+  // Read invite token from URL
+  const inviteToken = useMemo(()=>new URLSearchParams(window.location.search).get('invite'),[]);
+
+  const toast = useCallback((msg,type='success')=>{
+    const id=Math.random();
+    setToasts(p=>[...p,{id,msg,type}]);
+    setTimeout(()=>setToasts(p=>p.filter(t=>t.id!==id)),4000);
+  },[]);
+
+  // Init Supabase once config is available
+  useEffect(()=>{
+    if(!sbConfig) { setInitializing(false); return; }
+    const db = initDb(sbConfig.url, sbConfig.key);
+
+    // Fetch invite info before auth if token present
+    if(inviteToken){
+      db.rpc('get_invite_info',{invite_token:inviteToken}).then(({data})=>{
+        if(data?.[0]) setInviteInfo({...data[0], token:inviteToken});
+      });
+    }
+
+    const { data:{subscription} } = db.auth.onAuthStateChange(async(event,sess)=>{
+      setSession(sess);
+      if(sess){
+        await loadOrgAndData(db, sess);
+      } else {
+        setOrg(null); setDogs([]); setTrainers([]); setAdv([]);
+        if(channelRef.current){ db.removeChannel(channelRef.current); channelRef.current=null; }
+      }
+      setInitializing(false);
+    });
+    return ()=>subscription.unsubscribe();
+  },[sbConfig]);
+
+  const loadOrgAndData = async (db, sess) => {
+    const { data:mem } = await db.from('organization_members')
+      .select('org_id,role,organizations(id,name)')
+      .eq('user_id',sess.user.id).single();
+
+    if(!mem){ setOrg(null); return; }
+
+    const orgId = mem.org_id;
+    setOrg({id:orgId, name:mem.organizations.name});
+    setUserRole(mem.role);
+
+    // Handle invite acceptance if pending
+    if(inviteToken){
+      await db.rpc('accept_invite',{invite_token:inviteToken}).catch(()=>{});
+      window.history.replaceState({},'',window.location.pathname);
+    }
+
+    const [dRes,tRes,aRes] = await Promise.all([
+      db.from('dogs').select('*').eq('org_id',orgId).order('name'),
+      db.from('trainers').select('*').eq('org_id',orgId).order('name'),
+      db.from('adventure_days').select('*').eq('org_id',orgId).order('date')
+    ]);
+    setDogs((dRes.data||[]).map(mapDog));
+    setTrainers((tRes.data||[]).map(mapTrainer));
+    setAdv((aRes.data||[]).map(mapAdventure));
+
+    // Real-time subscriptions
+    if(channelRef.current) db.removeChannel(channelRef.current);
+    channelRef.current = db.channel(`org-${orgId}`)
+      .on('postgres_changes',{event:'*',schema:'public',table:'dogs',filter:`org_id=eq.${orgId}`}, p=>{
+        if(p.eventType==='INSERT') setDogs(prev=>[...prev,mapDog(p.new)]);
+        if(p.eventType==='UPDATE') setDogs(prev=>prev.map(d=>d.id===p.new.id?mapDog(p.new):d));
+        if(p.eventType==='DELETE') setDogs(prev=>prev.filter(d=>d.id!==p.old.id));
+      })
+      .on('postgres_changes',{event:'*',schema:'public',table:'trainers',filter:`org_id=eq.${orgId}`}, p=>{
+        if(p.eventType==='INSERT') setTrainers(prev=>[...prev,mapTrainer(p.new)]);
+        if(p.eventType==='UPDATE') setTrainers(prev=>prev.map(t=>t.id===p.new.id?mapTrainer(p.new):t));
+        if(p.eventType==='DELETE') setTrainers(prev=>prev.filter(t=>t.id!==p.old.id));
+      })
+      .on('postgres_changes',{event:'*',schema:'public',table:'adventure_days',filter:`org_id=eq.${orgId}`}, p=>{
+        if(p.eventType==='INSERT') setAdv(prev=>[...prev,mapAdventure(p.new)]);
+        if(p.eventType==='UPDATE') setAdv(prev=>prev.map(a=>a.id===p.new.id?mapAdventure(p.new):a));
+        if(p.eventType==='DELETE') setAdv(prev=>prev.filter(a=>a.id!==p.old.id));
+      })
+      .subscribe();
+  };
+
+  /* ── CRUD helpers ── */
+  const saveDog = useCallback(async (dog, existingId) => {
+    const db=getDb();
+    try {
+      if(existingId){
+        const { error } = await db.from('dogs').update(dogToDb(dog,org.id)).eq('id',existingId);
+        if(error) throw error;
+      } else {
+        if(dogs.filter(d=>d.active).length>=120){ toast('Maximum 120 active dogs reached','error'); return false; }
+        const { error } = await db.from('dogs').insert(dogToDb(dog,org.id));
+        if(error) throw error;
+      }
+      toast(existingId?'Dog updated':'Dog added','success'); return true;
+    } catch(e){ toast(e.message,'error'); return false; }
+  },[org,dogs,toast]);
+
+  const deleteDog = useCallback(async id => {
+    if(!confirm('Delete this dog?')) return;
+    const { error } = await getDb().from('dogs').delete().eq('id',id);
+    if(error) toast(error.message,'error');
+    else toast('Dog deleted','success');
+  },[toast]);
+
+  const saveTrainer = useCallback(async (trainer, existingId) => {
+    const db=getDb();
+    try {
+      if(existingId){
+        const { error } = await db.from('trainers').update(trainerToDb(trainer,org.id)).eq('id',existingId);
+        if(error) throw error;
+      } else {
+        const { error } = await db.from('trainers').insert(trainerToDb(trainer,org.id));
+        if(error) throw error;
+      }
+      toast(existingId?'Trainer updated':'Trainer added','success'); return true;
+    } catch(e){ toast(e.message,'error'); return false; }
+  },[org,toast]);
+
+  const deleteTrainer = useCallback(async id => {
+    if(!confirm('Delete this trainer?')) return;
+    const { error } = await getDb().from('trainers').delete().eq('id',id);
+    if(error) toast(error.message,'error');
+    else toast('Trainer deleted','success');
+  },[toast]);
+
+  const saveAdventure = useCallback(async (adv, existingId) => {
+    const db=getDb();
+    try {
+      if(existingId){
+        const { error } = await db.from('adventure_days').update(adventureToDb(adv,org.id)).eq('id',existingId);
+        if(error) throw error;
+      } else {
+        const { error } = await db.from('adventure_days').insert(adventureToDb(adv,org.id));
+        if(error) throw error;
+      }
+      toast(existingId?'Adventure updated':'Adventure scheduled','success'); return true;
+    } catch(e){ toast(e.message,'error'); return false; }
+  },[org,toast]);
+
+  const deleteAdventure = useCallback(async id => {
+    if(!confirm('Delete this adventure day?')) return;
+    const { error } = await getDb().from('adventure_days').delete().eq('id',id);
+    if(error) toast(error.message,'error');
+    else toast('Adventure deleted','success');
+  },[toast]);
+
+  /* ── Render flow ── */
+  if(!sbConfig) return <SupabaseSetup onDone={()=>{ const cfg=ls.get('das_sb',null); setSbConfig(cfg); setInitializing(true); }} />;
+  if(initializing) return <LoadingScreen msg="Connecting to your workspace…" />;
+  if(!session) return <AuthScreen inviteInfo={inviteInfo} onAuthed={sess=>{ setSession(sess); setInitializing(true); const db=getDb(); loadOrgAndData(db,sess).then(()=>setInitializing(false)); }} />;
+  if(!org) return <OrgSetup session={session} inviteInfo={inviteInfo} onDone={()=>{ setInitializing(true); loadOrgAndData(getDb(),session).then(()=>setInitializing(false)); }} />;
+
+  return (
+    <AppCtx.Provider value={{dogs,trainers,adventures,org,session,userRole,saveDog,deleteDog,saveTrainer,deleteTrainer,saveAdventure,deleteAdventure,toast}}>
+      <div className="flex min-h-screen">
+        <Sidebar view={view} setView={setView} />
+        <main className="flex-1 overflow-auto">
+          {view==='dashboard'&&<Dashboard setView={setView} />}
+          {view==='dogs'     &&<DogManager />}
+          {view==='trainers' &&<TrainerManager />}
+          {view==='schedule' &&<Schedule />}
+          {view==='routes'   &&<Routes />}
+          {view==='team'     &&<TeamManager />}
+        </main>
+      </div>
+      {/* Reset Supabase config */}
+      <button onClick={()=>{ if(confirm('Disconnect Supabase and reconfigure?')){ ls.set('das_sb',null); getDb()?.auth.signOut(); window.location.reload(); }}}
+        title="Supabase settings" className="fixed bottom-4 right-4 w-9 h-9 bg-white shadow-lg rounded-full border border-slate-200 text-slate-400 hover:text-forest-600 transition-colors flex items-center justify-center text-sm z-10">⚙️</button>
+      <Toasts toasts={toasts} />
+    </AppCtx.Provider>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
